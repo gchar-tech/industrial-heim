@@ -1,26 +1,46 @@
-# Bifrost Logistics
+# Bifrost Logistics 0.2.0
 
-**Development preview 0.1.0. Use a disposable world.** The server calculates the next shipment without moving cargo, consuming fuel or advancing the queue. Placing pieces, operating controls and using the chests do change the world. Remove all custom pieces before uninstalling.
+Экспериментальная сборка для Valheim. Приёмник оплачивает рейс и забирает груз у одного отправителя, в том числе из сохранённых инвентарей вне активной зоны. Добыча и ленты сторонних модов в выгруженных секторах не симулируются.
 
-The [design](DESIGN.md) describes the target behaviour. This preview registers two chest-based pieces, a channel control and a full-load lever. It reads serialized inventories through ZDOMan, including records outside active zones. Items with custom metadata are excluded from preview calculations. Fuel ports, transaction recovery, ownership coordination and actual delivery are still in development.
+## Установка на полигон
 
-## Build and test
+1. Сохраните резервную копию тестового мира. На сервере и у всех игроков должны стоять BepInEx и Jötunn. Conveyor Belts 0.7.0 подключается автоматически при наличии.
+2. Установите одинаковый `BepInEx/plugins/BifrostLogistics.dll` на сервер и клиенты до запуска игры. В управляемой сборке добавьте файл в манифест каждого профиля. При синхронизации лаунчер может удалять лишние файлы.
+3. Проверьте в журнале загрузку `Bifrost Logistics 0.2.0`. С лентами ожидается строка `Conveyor Belts cargo adapter enabled`.
+4. Перед удалением выгрузите ресурсы и разберите оба топливных отсека, отправители и приёмники. Используйте отдельное сохранение.
 
-Use PowerShell and .NET SDK 10. Run from this directory. Supply the game's Managed directory and the BepInEx directory containing core/BepInEx.dll and plugins/Jotunn.dll.
+## Первая перевозка
+
+- Молоток → Разное. Поставьте приёмник на ровной площадке со свободным местом по бокам. В центре находится грузовой сундук на 32 слота. В боковые отсеки положите уголь и глаза грейдворфов по надписям. Закройте сундуки.
+- Поставьте отправитель на 10 слотов. Квадратной кнопкой на каждом устройстве задайте одинаковое уникальное имя с учётом регистра. Пустое имя отключает устройство. На одном канале допускается один приёмник. Имя канала не обеспечивает приватность.
+- Положите 9 единиц руды в отправитель. С включённым рычагом груз должен остаться на месте. Добавьте десятую единицу и закройте сундук. Через один цикл в центре появится 10 руды, а в отсеках станет на 2 угля и 1 глаз меньше.
+- Рычаг на приёмнике переключается клавишей взаимодействия. По умолчанию он разрешает только полные партии. Во втором режиме допускается любой положительный объём по полной цене. Наведение показывает результат последней попытки. Shift + взаимодействие восстанавливает недостающие отсеки. Боковые отсеки являются отдельными объектами и разбираются отдельно.
+- Для Conveyor Belts направьте входные Link на отправитель и топливные отсеки, выходной Link на центр приёмника. Выберите направления вручную. Фильтруйте потоки угля и глаз. При ручной загрузке посторонние вещи в топливных отсеках занимают место.
+
+Приоритет имеет самая большая партия, которая помещается в приёмник, до лимита включительно. При равенстве действует циклическая очередь. Партия может содержать разные ресурсы одного отправителя. Открытые сундуки или отсутствие места могут задержать доставку. Вещи с дополнительными данными модов не выбираются для перевозки.
+
+## Настройки
+
+После первого запуска измените серверный файл `BepInEx/config/tech.gchar.industrialheim.bifrost.cfg` и перезапустите сервер.
+
+| Ключ в Server | По умолчанию | Назначение |
+|---|---:|---|
+| Interval | 15 | Секунд между попытками |
+| Batch | 10 | Единиц за рейс |
+| Coal | 2 | Расход угля |
+| Eyes | 1 | Расход глаз |
+
+## Сборка
+
+PowerShell, .NET SDK 10, каталог Managed установленной игры и профиль с BepInEx, Harmony и Jötunn.
 
 ```powershell
 dotnet run --project tests/Tests.csproj
 ./build.ps1 -Managed $Managed -BepInEx $BepInEx
 ```
 
-The scheduler tests run independently of the game. Compilation produces bin/BifrostLogistics.dll. For an isolated test install the plugin on the server and every client with BepInEx and Jötunn.
+В игру копируется только `bin/BifrostLogistics.dll`. Параметр `-LabProbe` дополнительно собирает диагностический плагин для изолированного Linux-сервера. Он создаёт объекты и изменяет мир, если найден файл `/lab/allow-bifrost-test`. Используйте только на одноразовой копии с правом записи в /lab. Дождитесь BIFROST OK, штатно остановите сервер и запустите ещё раз для проверки сохранения.
 
-## Manual test plan
+## Границы проверки
 
-1. Start without Conveyor Belts. Build a sender and a receiver from the hammer's Misc tab. Set matching channels with the square controls. Check the receiver lever defaults to full loads.
-2. Deposit nine ore. Expect a waiting message in the server log after a scan. Add one ore and expect a ten-unit preview. Check inventory counts stay unchanged.
-3. Disable full loads and remove one ore. Expect nine units. Restart the world and verify the channel and lever persist.
-4. Repeat with the sender outside every player's active area. Compare the preview against the loaded case.
-5. Repeat with Conveyor Belts 0.7.0. Check Link can insert cargo into the sender and extract it from the receiver. The optional adapter adds these two prefab names to Link.Chests. MinistryHydro Batch handles local belt buffering separately.
-
-These in-game checks are pending. Do not deploy the preview to a live save.
+Рейс подготавливается в копиях инвентарей, записывается в одном вызове главного потока и откатывается при исключении в ходе записи. Отдельного дискового журнала восстановления нет. Проверяйте смену владельца при двух клиентах, обрыв связи, уничтожение устройств, работу лент и расположение временных моделей на полигоне. Сундук партий MinistryHydro работает независимо.

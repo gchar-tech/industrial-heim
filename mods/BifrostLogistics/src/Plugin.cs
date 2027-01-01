@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace IndustrialHeim.Bifrost
 {
-    [BepInPlugin("tech.gchar.industrialheim.bifrost", "Bifrost Logistics", "0.1.0")]
+    [BepInPlugin("tech.gchar.industrialheim.bifrost", "Bifrost Logistics", "0.2.0")]
     [BepInDependency(Jotunn.Main.ModGuid)]
     [BepInDependency(Belts, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
@@ -22,12 +22,15 @@ namespace IndustrialHeim.Bifrost
         private void Awake()
         {
             PrefabManager.OnVanillaPrefabsAvailable += Register;
-            StartCoroutine(Preview.Run(Logger));
+            Logistics.Configure(Config, Logger);
+            new HarmonyLib.Harmony("tech.gchar.industrialheim.bifrost").PatchAll(typeof(Plugin).Assembly);
+            StartCoroutine(Logistics.Run());
         }
 
         private void Register()
         {
             PrefabManager.OnVanillaPrefabsAvailable -= Register;
+            FuelPorts.Register();
             Create(false, new[] { Cost("FineWood", 20), Cost("RoundLog", 10),
                 Cost("SurtlingCore", 2), Cost("GreydwarfEye", 10), Cost("Resin", 5) });
             Create(true, new[] { Cost("Stone", 40), Cost("FineWood", 30), Cost("Iron", 10),
@@ -42,6 +45,9 @@ namespace IndustrialHeim.Bifrost
                     throw new MissingFieldException("ConveyorBelts.Link.Chests");
                 chests.Add(Input);
                 chests.Add(Output);
+                chests.Add(FuelPorts.Coal);
+                chests.Add(FuelPorts.Eyes);
+                FuelPorts.FilterBelts(link);
                 Logger.LogInfo("Conveyor Belts cargo adapter enabled");
             }
             catch (Exception ex)
@@ -60,7 +66,8 @@ namespace IndustrialHeim.Bifrost
                 receiver ? "piece_chest" : "piece_chest_wood", new PieceConfig
                 {
                     Name = label + " Bifrost",
-                    Description = "Прототип. Только предварительный расчёт доставки.",
+                    Description = receiver ? "Слева уголь, справа глаза. Рычаг переключает полные партии." :
+                        "Загрузите груз и задайте канал кнопкой на крышке.",
                     PieceTable = "Hammer", Category = "Misc",
                     CraftingStation = "piece_workbench", Requirements = costs
                 });
@@ -69,9 +76,14 @@ namespace IndustrialHeim.Bifrost
             chest.m_name = label + " Bifrost";
             chest.m_width = receiver ? 8 : 5;
             chest.m_height = receiver ? 4 : 2;
-            Control(root, false, new Vector3(-0.3f, 1.05f, 0));
-            if (receiver) Control(root, true, new Vector3(0.3f, 1.05f, 0));
-            PieceManager.Instance.AddPiece(piece);
+            Control(root, false, new Vector3(-0.3f, receiver ? 1.08f : .85f, 0));
+            if (receiver)
+            {
+                Control(root, true, new Vector3(0.3f, 1.15f, 0));
+                root.AddComponent<FuelPorts>();
+            }
+            else root.AddComponent<SenderIdentity>();
+            if (!PieceManager.Instance.AddPiece(piece)) throw new InvalidOperationException(label);
         }
 
         private static void Control(GameObject root, bool lever, Vector3 position)
@@ -84,6 +96,12 @@ namespace IndustrialHeim.Bifrost
             knob.transform.localScale = lever ? new Vector3(.1f, .22f, .1f) : new Vector3(.32f,.23f,.16f);
             knob.AddComponent<ControlPanel>().Lever = lever;
         }
+    }
+
+    public sealed class SenderIdentity : MonoBehaviour, IPlaced
+    {
+        public void OnPlaced() => GetComponent<ZNetView>().GetZDO()
+            .Set(FuelPorts.Id, Guid.NewGuid().ToString("N"));
     }
 
     public sealed class ControlPanel : MonoBehaviour, Hoverable, Interactable, TextReceiver
@@ -104,15 +122,23 @@ namespace IndustrialHeim.Bifrost
         public float GetHoverOffset() => 0f;
         public string GetHoverName() => Lever ? "Только полные партии" : "Канал Bifrost";
         public string GetHoverText() => GetHoverName() + "  " +
-            (Lever ? (FullOnly ? "ВКЛ" : "ВЫКЛ") : GetText()) + "\n[<color=yellow><b>$KEY_Use</b></color>] Изменить";
+            (Lever ? (FullOnly ? "ВКЛ" : "ВЫКЛ") : GetText()) + "\n[<color=yellow><b>$KEY_Use</b></color>] Изменить" +
+            (Lever ? "\n" + Data?.GetString(Delivery.Status, "Ожидание") +
+                "\n[Shift + $KEY_Use] Восстановить отсеки" : "");
         public string GetText() => Data?.GetString(Plugin.Channel, "") ?? "";
-        private bool Allowed() => Data != null && PrivateArea.CheckAccess(transform.position, 0, true, false);
+        private bool Allowed() => Data != null && !GetComponentInParent<Container>().IsInUse() &&
+            PrivateArea.CheckAccess(transform.position, 0, true, false);
 
         public bool Interact(Humanoid user, bool hold, bool alt)
         {
             if (hold || !Allowed()) return false;
             if (Lever)
             {
+                if (alt)
+                {
+                    GetComponentInParent<FuelPorts>().Restore();
+                    return true;
+                }
                 View.ClaimOwnership();
                 Data.Set(Plugin.Full, !FullOnly);
                 Display();
